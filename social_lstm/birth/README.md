@@ -322,3 +322,42 @@ Findings:
    probability above 5 % it is calibrated; 93 % of the missing events are where it
    predicts less than 5 %, and there the observed frequency is 1.6 to 3.6 times the
    prediction. A multiplier cannot fix that without over-predicting the high-risk places.
+
+## Where the under-prediction comes from, and how much fixing the prior could help
+
+`diagnose_missed.py` replays the lab tracker on the recorded seed-61 test episodes and
+classifies every pedestrian the collision-disk forecast failed to predict.
+`nav_upper_bound.py` runs the lab's navigation evaluation with privileged priors.
+
+    python3 -m social_lstm.birth.diagnose_missed                       # about 1 min
+    python3 -m social_lstm.birth.nav_upper_bound --prior second-half   # about 6 min per prior
+    python3 -m social_lstm.birth.nav_upper_bound --analyze
+
+Collision-disk forecast, predicted / observed: 0.61 with the lab prior, 0.80 with the
+prior scaled to the true density, 0.80 with the prior fitted on the test half. The
+density shift explains about half the gap.
+
+Missed events by the pedestrian's state when the forecast was made (lab prior):
+
+| state | all | 1 to 3 steps ahead |
+|---|---|---|
+| never in view, where the prior expects people | 46 % | 25 % |
+| detected earlier, track dropped | 17 % | 28 % |
+| never in view, in an area the camera had cleared | 16 % | 29 % |
+| entered the scene after the forecast | 11 % | 3 % |
+| had been in view, not detected | 8 % | 14 % |
+| never in view, rarely-used place | 1 % | 0 % |
+
+Navigation, 1800 paired episodes (Risk-Aware Gaze planner, seed 61, final setup):
+
+| prior | success | collisions with undetected | vs lab |
+|---|---|---|---|
+| lab | 0.629 | 341 | reference |
+| lab, weak multiplier prior | 0.650 | 336 | +2.1 points, p = 0.10 |
+| oracle: scaled to true density | 0.634 | 354 | +0.5 points, p = 0.73 |
+| oracle: fitted on the test half | 0.673 | 254 | +4.4 points, p = 0.0007 |
+
+Notes: our rerun of the lab setting gives 0.629 against 0.646 in results/final61, with
+the same outcome in 82 % of episodes, so runs are not bit-reproducible across machines
+and differences of 1 to 2 points are within that noise. The oracles use information a
+deployed robot does not have; they are bounds, not methods.
