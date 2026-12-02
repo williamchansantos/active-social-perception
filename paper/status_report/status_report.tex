@@ -1,0 +1,190 @@
+\documentclass[letterpaper, 10 pt, conference]{ieeeconf}
+\IEEEoverridecommandlockouts
+\overrideIEEEmargins
+
+\usepackage{cite}
+\def\citepunct{,}
+\def\citedash{--}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amsfonts}
+\usepackage{multirow}
+\usepackage[bookmarks=true]{hyperref}
+\hypersetup{breaklinks, colorlinks=true, linkcolor=black, urlcolor=black, citecolor=black}
+\usepackage{algorithm}
+\usepackage[noend]{algpseudocode}
+
+\begin{document}
+\bstctlcite{IEEEexample:BSTcontrol}
+
+\title{\LARGE \bf Risk-Aware Active Perception and Planning \\ for Crowd Navigation Under Limited Sensing}
+
+% TODO: confirm the affiliations
+\author{James Zhu$^{1}$, Ahmed Ahmed$^{1}$, William Chan Santos$^{2}$, Pinhas Ben-Tzvi$^{1}$%
+\thanks{$^{1}$Department of Electrical and Computer Engineering, University of Miami, Coral Gables, FL, USA}%
+\thanks{$^{2}$Department of Biomedical Engineering, University of Miami, Coral Gables, FL, USA}%
+}
+
+\maketitle
+\thispagestyle{empty}
+\pagestyle{empty}
+
+\section{Preliminaries and Definitions}
+
+\textit{a) The problem:} A robot navigating a crowd with one onboard camera sees a 60$^\circ$ cone to a range of 4\,m in front of it. Pedestrians outside the cone are not observed: pedestrians entering from the side are detected late, and the estimates of pedestrians who leave the view are propagated without measurements (\emph{open loop}) and lose accuracy. We mount the camera on a pan joint and let the planner choose its direction. This project asks which objective should determine that direction, and quantifies the resulting change in navigation success. The robot is a unicycle with state $(x, y, \theta, \phi)$, $\phi$ the pan angle, and inputs $(v, \omega, \omega_\phi)$; it plans at 2.5\,Hz over a horizon of $N{=}8$ steps of 0.4\,s. Pedestrians are replayed from the ETH/UCY recordings and do not react to the robot.
+
+\textit{b) Modules:} Every 0.4\,s the camera returns detections and four modules run in sequence: (1) a \emph{tracker} updates a belief over detected and undetected pedestrians (c); (2) a \emph{predictor} converts each estimate into a Gaussian trajectory (d); (3) a \emph{planner}, a chance-constrained MPC over motion and camera, uses the predictions and the undetected-pedestrian intensity in its collision constraints (e, f); (4) the \emph{gaze objective} within the planner determines where the camera points (g, h). The compared strategies share (1)--(3) and differ only in (4).
+
+\textit{c) Tracker (1):} A Kalman tracker represents only the pedestrians that have been detected. A PMB tracker~\cite{williams2015marginal} adds a model of those that have not. It maintains two objects. \emph{Bernoulli components}, one estimate per detected pedestrian, each with an existence probability $r_j$ and a Gaussian constant-velocity state. A detection sets $r_j{=}1$; a step in which the estimated position lies in the field of view but no detection is made lowers it, $r_j \leftarrow r_j(1-p_D)/(1-r_j p_D)$; a step in which the pedestrian was out of view leaves $r_j$ alone and runs the estimate open loop, so its covariance grows. Estimates are dropped once their position standard deviation exceeds 1\,m, since an estimate of that width obstructs the planner more than it protects. The second object is a \emph{Poisson intensity} $D$ of undetected pedestrians on a 0.25\,m grid with five direction channels: $D$ summed over a region is the expected number of pedestrians in that region that have never been detected. It is initialized to the \emph{scene prior}, the mean occupancy per cell and channel estimated from the first half of each recording (Sec.~III); each step it is advected along the flow velocities of the prior, diffused, and multiplied by $1-p_D$ in every cell within the field of view (Fig.~\ref{fig:ppp}). Observing a region without a detection therefore reduces the intensity there; this is the mechanism by which the camera reduces the risk attributed to undetected pedestrians. A scene-wide multiplier $\lambda \sim \mathrm{Gamma}(a, b)$ rescales $D$ online when the rate of first detections exceeds the prior's expectation; it makes the number of undetected pedestrians in a region $A$ negative binomial, with $P(\text{none in } A) = (b/(b+D(A)))^a$.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.84\textwidth]{fig_ppp.pdf}
+\caption{The Poisson part of the tracker in one Zara episode. (a) The prior intensity of never-detected pedestrians. (b) An observation without detections reduces the intensity inside the field of view (dashed). (c) Cleared regions are repopulated by the advected flows, and pruned estimates are returned to the intensity. (d) The intensity predicted 3.2\,s ahead without measurements, and the probability of a never-detected pedestrian in each collision disk on the planned path, which the undetected-pedestrian constraint bounds. Hollow circles: pedestrians without an estimate (ground truth; in (d) their positions 3.2\,s later). Dots: detected pedestrians.}
+\label{fig:ppp}
+\end{figure*}
+
+\textit{d) Predictor (2):} Each estimate's history feeds a Social LSTM~\cite{alahi2016social} that outputs a Gaussian position for every horizon step. The network is trained leave-one-scene-out, so the scene being evaluated is never in its training data, with random rotations of the training trajectories: without them the displacement error on ETH, whose dominant walking direction is orthogonal to that of the other scenes, was twice as large. The predicted covariance is the sum of the network's spread and the estimate covariance propagated with constant velocity; it is the covariance used by the planner's collision constraints (e), and it is calibrated: 96\% of true positions fall inside the 95\% ellipse.
+
+\textit{e) Planner (3), detected pedestrians:} The planner is SupeR-MPC~\cite{zhu2025robust}, a robust MPC whose constraints are tightened by the propagated uncertainty of the robot's own state, parameters and process noise. For a detected pedestrian $j$ with predicted position $\mu_{jk}$ and covariance $\Sigma_{jk}$ at step $k$, the collision constraint is a half-plane with a back-off,
+\begin{equation}
+a_{jk}^\top(c_{r,k}-\mu_{jk}) - r_\text{c} \ge \kappa_j \sqrt{2\,a_{jk}^\top(\Sigma_{r,k}+\Sigma_{jk})\,a_{jk}},
+\label{eq:cc}
+\end{equation}
+where $a_{jk}$ is the direction from the pedestrian to the robot, $r_\text{c}$ the sum of the two radii, $\Sigma_{r,k}$ the robot's position covariance, and $\kappa_j=\operatorname{erf}^{-1}(1-2\min(\delta/r_j,\tfrac12))$ sets the risk $\delta{=}0.05$. The existence probability $r_j$ of the estimate enters through $\kappa_j$: an estimate with low existence probability is constrained less. The right-hand side is the \emph{back-off}: the clearance beyond contact required by the uncertainty in the pedestrian's predicted position. The camera affects the planner only through this term.
+
+\textit{f) Planner (3), undetected pedestrians:} The intensity gives a second chance constraint per step: the forecast undetected mass inside the robot's collision disk must stay below the mass $M(\delta_u)$ at which $P(\ge 1 \text{ undetected pedestrian}) = \delta_u{=}0.02$. The intensity is propagated from the current step without future measurements, so the constraint never relies on observations that have not yet been made.
+
+\textit{g) Gaze objective (4):} The constraints use only current information, so the camera cannot alter them within the current solve; it can, however, alter the constraints of subsequent replans, and the objective values a camera trajectory by how much it is expected to do so. Three quantities enter. The \emph{visibility} $\mathrm{vis}_{jk}\in[0,1]$ of pedestrian $j$ from the planned pose at step $k$ is the product of a field-of-view and a range term, each a sigmoid of the corresponding margin, so that it is differentiable in the robot and camera states; $p_D\,\mathrm{vis}_{jk}$ is the probability that view $k$ detects $j$. The \emph{first-sighting probability} $\pi_{jm} = \mathrm{vis}_{jm}\prod_{l<m}(1-\mathrm{vis}_{jl})$ is the probability that view $m$ is the first to observe $j$. The \emph{expected covariance} after the planned views is then
+\begin{equation}
+\begin{aligned}
+\tilde\Sigma_{jk} = \Sigma^\text{model}_{jk} &+ \textstyle\prod_{m\le k}(1-\mathrm{vis}_{jm})\,\Sigma^\text{state}_{jk}\\
+&+ \textstyle\sum_{m\le k}\pi_{jm} J_{k-m}P_\infty J_{k-m}^\top,
+\end{aligned}
+\label{eq:exp}
+\end{equation}
+whose three terms are the predictor's own spread, which no observation reduces; the propagated estimate covariance, which remains in full only if no planned view observes the pedestrian; and, for a first sighting at step $m$, the covariance $P_\infty$ of a regularly detected estimate propagated the remaining $k-m$ steps. The cost adds, for the four estimates most relevant to the plan, the back-off of \eqref{eq:cc} evaluated with the expected covariance,
+\begin{equation}
+w\,\rho_{jk}\,\kappa\sqrt{2a_{jk}^\top(\Sigma_{r,k}+\tilde\Sigma_{jk})a_{jk}},\quad \rho_{jk} = e^{-(d_{jk}-r_\text{c})/\ell},
+\label{eq:gaze}
+\end{equation}
+where the relevance $\rho_{jk}$ decays with the clearance $d_{jk}-r_\text{c}$ between the predicted position and the previous plan ($\ell{=}1.5$\,m), so that a pedestrian far from the path contributes little however uncertain. A second term treats undetected pedestrians in the same way: each forecast mass $m_{ik}$ of the intensity near the planned position at step $k$, moving with its flow channel, is discounted by the probability $\prod_{m\le k}(1-p_D\,\mathrm{vis}_{m})$ that none of the planned views detects it, and the discounted mass that remains within the collision disks is penalized in units of the constraint limit $M(\delta_u)$ of (f). The directions $a_{jk}$, the relevances and the undetected masses are fixed from the previous plan, so the cost can be lowered only through the camera trajectory, not by altering the motion, which remains governed by the constraints and the goal cost; the pan rate $\omega_\phi$ carries an effort cost and rate limits, so the camera does not move without expected benefit. In effect the camera is turned toward pedestrians whose predicted paths intersect the robot's and whose uncertainty along the approach direction is large, and toward regions of the planned path in which undetected pedestrians are likely. We call the planner with this objective \emph{Risk-Aware Gaze}.
+
+\textit{h) Relation to information gain:} The risk term \eqref{eq:gaze} is the expected back-off along one direction, the collision normal, weighted by relevance. Information gain~\cite{bajcsy1988active}, the classical active-perception objective, is $\tfrac12\log\det\tilde\Sigma$ summed over the nearest estimates and over all undetected mass alike: the uncertainty in all directions, without reference to the plan. The two are the projected and the total change of the same belief; we use this relation to interpret the results below.
+
+\section{What is Compared}
+All strategies share the planner, tracker and predictor. \emph{Fixed}: camera aligned with the heading. \emph{Scan}: a periodic sweep. \emph{Look-at-nearest}: point at the closest detected pedestrian. \emph{TTC heuristic}: point at the detected pedestrian most relevant to the planned path (a time-to-contact proxy). \emph{Information gain} and \emph{Risk-Aware Gaze} (ours) as in (h). \emph{Decoupled}: plan the motion first with the camera fixed, then optimize only the camera with the risk-aware cost for that motion; it isolates the effect of optimizing motion and gaze jointly. Two upper bounds: a \emph{gaze oracle}, the same camera pointed with ground truth, and a \emph{360$^\circ$ camera}.
+
+\section{Evaluation Protocol}
+An episode is a \emph{success} if the robot reaches within 0.3\,m of the goal within the time budget without a collision. Collisions with \emph{spawned} pedestrians, whose recorded trajectory begins adjacent to the robot (within 3\,m in replay; less than 2\,s before contact in SocNavBench), are excluded, since no gaze policy can avoid them; counting all collisions changes no conclusion. Methods run on identical episodes and are compared with exact McNemar tests with Holm correction. Outcomes are sensitive to small perturbations (a 1\,cm change in an initial state can change an episode's outcome), so differences below about 3 points cannot be resolved with 600 episodes. Development used a single \emph{tuning seed}; every reported number comes from previously unused seeds under an analysis plan committed to version control before the run, and no parameter was tuned on them.
+
+\textit{Replayed crowds:} Zara01, Zara02, ETH and Hotel. Each recording is split at the midpoint of its annotated frame range: the first half is used only to fit the scene prior, the second half only to draw evaluation episodes, so the prior never contains the crowd of an evaluated episode. The robot crosses the scene among the recorded pedestrians with a simulated 60$^\circ$/4\,m camera (occlusion, 0.9 detection probability, range-dependent noise).
+
+\textit{SocNavBench with RGB-D vision:} The same recordings replayed inside S3DIS building scans~\cite{biswas2022socnavbench,armeni20163d}, with pedestrians rendered as SURREAL bodies~\cite{varol2017learning}. Each step the robot renders a $256{\times}256$ RGB-D image from its pose and pan; a COCO-trained Faster R-CNN~\cite{ren2016faster} detects pedestrians, range is taken from the depth pixels within each bounding box, and detections are matched to estimates by gated Hungarian assignment (Fig.~\ref{fig:socnav}). On rendered frames: precision 0.93, recall 0.88--0.96 within 4\,m, median position error 0.12\,m. Walls enter the MPC as half-plane constraints. The robot pose is ground truth plus noise.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.6\textwidth]{fig_socnav.png}
+\caption{SocNavBench Zara episode with RGB-D perception. Left: true pedestrians (green: detected), PMB estimates (blue), predictions (purple), the camera cone and the robot's plan. Right: the rendered robot view with detections.}
+\label{fig:socnav}
+\end{figure*}
+
+\section{Results}
+
+\subsection{Risk-Aware Gaze outperforms passive and heuristic gaze}
+On 1,800 paired replay episodes (Table~\ref{tab:replay}) Risk-Aware Gaze outperforms the fixed camera, scanning, look-at-nearest and the TTC heuristic ($p_\text{Holm} \le 0.003$), with 35\% fewer episodes ending in a collision with an undetected pedestrian than the fixed camera (344 vs.\ 526 of 1,800). The reduction is partly offset by more episodes ending in a collision with a detected pedestrian (272 vs.\ 163): time spent observing other regions is time not spent observing them. The gaze oracle exceeds ours by 4 points, which bounds the gain available from better pointing of this camera; the 360$^\circ$ camera exceeds it by 21 points, so the dominant limitation is coverage.
+
+\begin{table}[t]
+\centering
+\caption{Replayed crowds, 1,800 paired episodes. Each episode ends as a success, a collision with an undetected pedestrian, a collision with a detected pedestrian, or a timeout (fractions; spawn collisions excluded). $p_\text{Holm}$ vs.\ ours.}
+\label{tab:replay}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+Gaze & Success & Undet.\ coll. & Det.\ coll. & Timeout & $p_\text{Holm}$ \\
+\midrule
+Risk-Aware Gaze (ours) & 0.646 & 0.191 & 0.151 & 0.012 & -- \\
+Decoupled         & 0.648 & 0.163 & 0.172 & 0.017 & 0.57 \\
+Information gain  & 0.631 & 0.208 & 0.148 & 0.012 & 0.51 \\
+Fixed             & 0.603 & 0.292 & 0.091 & 0.014 & 0.002 \\
+Look at nearest   & 0.600 & 0.313 & 0.075 & 0.012 & 0.001 \\
+TTC heuristic     & 0.586 & 0.318 & 0.083 & 0.013 & $<$0.001 \\
+Scan              & 0.579 & 0.251 & 0.158 & 0.012 & $<$0.001 \\
+\midrule
+Gaze oracle       & 0.689 & 0.083 & 0.193 & 0.035 & \\
+360$^\circ$ camera & 0.860 & 0.001 & 0.107 & 0.032 & \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{The objective matters, joint optimization does not}
+Information gain ties the risk-aware objective (274:247, $p{=}0.26$), and so does the decoupled planner (264:267). The gain is attributable to the objective, which directs the camera at the uncertainty that affects the planned path, and not to the joint optimization of gaze and motion; the decoupled variant is computationally cheaper and equally effective. In the ablations (Holm over eight), only the tracker and the detected-pedestrian gaze term are individually necessary: a Kalman tracker in place of the PMB lowers success by 5.7 points ($p_\text{Holm}{=}0.001$), removing the detected-pedestrian term by 3.4 ($p_\text{Holm}{=}0.04$), and removing the undetected-pedestrian term by 3.3 ($p_\text{Holm}{=}0.06$); the undetected-pedestrian constraint, existence weighting, the pruning of open-loop estimates and the propagated state covariance show no measurable effect.
+
+\subsection{Dependence on crowd density}
+Splitting the episodes by the number of pedestrians near the straight-line path (Table~\ref{tab:density}), the gain over the fixed camera is absent at low density, 5 points at medium density and 7.5 points at high density, where Risk-Aware Gaze also exceeds information gain (0.447 vs.\ 0.394), the only place in the replays where the two objectives separate. This split was made after the pre-registered analysis and is descriptive.
+
+\begin{table}[t]
+\centering
+\caption{Success by crowd density (thirds by pedestrians near the path).}
+\label{tab:density}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lcccccc}
+\toprule
+Crowd & $n$ & Ours & Info.\ gain & Fixed & 360$^\circ$ & Ours vs.\ fixed \\
+\midrule
+Sparse & 690 & 0.791 & 0.799 & 0.783 & 0.939 & 83\,:\,77 ($p{=}0.69$) \\
+Medium & 613 & 0.644 & 0.635 & 0.589 & 0.871 & 128\,:\,94 ($p{=}0.03$) \\
+Dense  & 497 & 0.447 & 0.394 & 0.372 & 0.736 & 116\,:\,79 ($p{=}0.01$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{With real perception}
+On SocNavBench's 30 curated episodes with ten fresh seeds (300 paired runs, Table~\ref{tab:socnav}), the three best-performing replay alternatives were compared with ours using the full vision pipeline. Risk-Aware Gaze gains 9 points over the fixed camera; the confidence interval excludes zero and the uncorrected test is significant ($p{=}0.019$), but the Holm-corrected test falls just short of significance ($p_\text{Holm}{=}0.056$). The gains over information gain and the decoupled planner are small, as in the replays. Replacing the simulated camera with the detector did not reduce any method's success, so within 4\,m perception noise is not the limiting factor. The planner solves in about 90\,ms in replay and 400\,ms with vision (CPU, including the detector).
+
+\begin{table}[t]
+\centering
+\caption{SocNavBench with RGB-D vision, 300 paired runs. Fractions of runs ending in a collision with an undetected and with a detected pedestrian (the remainder, at most two per method, are timeouts); difference to ours with 95\% cluster-bootstrap CI; one-sided episode-level permutation test, Holm-corrected.}
+\label{tab:socnav}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+Gaze & Success & Coll.\ undet.\,/\,det. & Ours $-$ other (pts) & $p_\text{Holm}$ \\
+\midrule
+Risk-Aware Gaze (ours) & \textbf{0.657} & 0.167\,/\,0.170 & -- & -- \\
+Decoupled         & 0.633 & 0.200\,/\,0.167 & $+2.3\,[-6.0,+10.3]$ & 0.29 \\
+Information gain  & 0.603 & 0.223\,/\,0.167 & $+5.3\,[-1.3,+12.3]$ & 0.17 \\
+Fixed             & 0.567 & 0.300\,/\,0.127 & $+9.0\,[+1.3,+16.7]$ & 0.056 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Calibration of the undetected-pedestrian model}
+We compared the Poisson part of the tracker with ground truth on 240 replay episodes. It ranks risk correctly, exceeding the static prior in log-likelihood for forecasts 1--3 steps ahead, but it is biased low: its expected number of pedestrians without an estimate is 0.74 of the true number over the scene and 0.65 within 4\,m outside the field of view, and the probability it assigns to an undetected pedestrian in a collision disk is about half the observed frequency near the planner's 2\% risk level. The constraint of (f) therefore binds at roughly 4\% rather than 2\%. On held-out episodes whose prior was fitted on earlier data of the same density the model is unbiased (ratio 1.10) and its detection probability matches the measured one (0.728 vs.\ 0.720), so the parameters are correctly identified; the bias arises from a density shift between the halves of each recording (1.1--2.3$\times$ more pedestrians in the second), which the scene-wide multiplier only partly absorbs. Two remedies were evaluated on calibration data only: a weak prior on the multiplier recovers a fifth of the bias (0.65 $\to$ 0.72) without loss of likelihood; a gaze term rewarding information about the density (the variance reduction of the Gamma posterior) has no measurable effect. Restoring the intended 2\% risk ($\delta_u{=}0.01$) gives $+1.6$ points on the tuning seed, consistently but not significantly ($p{=}0.31$), and is not adopted.
+
+\subsection{What did not help}
+Evaluated on the tuning seed and not adopted: a hybrid risk-plus-entropy objective; a time-to-contact term; path-swept relevance; detection-history calibration of the perception cost; pan-effort and horizon sweeps; a camera rate twice the control rate; network prediction of open-loop estimates; propagation of estimate uncertainty through the predictor's sensitivity; a lower robot speed, which reduced success for every method because replayed pedestrians do not avoid the robot.
+
+\section{Limitations}
+\emph{Non-reactive crowd.} Replayed pedestrians do not react to the robot, which penalizes the caution that the undetected-pedestrian terms introduce. \emph{Localization.} The robot pose is ground truth plus noise in both settings. \emph{Sensing.} In replay the camera is simulated; in SocNavBench detections are real but discarded beyond 4\,m, although the detector operates to 9\,m. \emph{Ceiling.} Of the 35 points between our method and perfect perception, 21 are attributable to coverage and cannot be recovered by any gaze policy with this field of view. \emph{Statistics.} At 300 runs, two of the three SocNavBench comparisons are underpowered; detecting a 9-point effect at the corrected level requires about 500.
+
+\section{Next Steps}
+\textbf{Paper (James Zhu).} A full-length manuscript for IROS / RA-L from the extended abstract: related work on active perception, information-theoretic sensor control and perception-aware planning; the density analysis and the undetected-pedestrian model calibration as the explanatory sections; a Fisher--Rao measurement of how much task-relevant information each gaze policy gathers per step, from the existing logs; and the outcome partition by first collision in place of collision-step counts.
+
+\textbf{Undetected-pedestrian model (William Chan Santos).} The Poisson part of the tracker underestimates under a crowd-density shift (Sec.~IV-E) because its prior is a static map and its multiplier is one scene-wide number. Candidates: a network that predicts the local birth rate and crowd multiplier from what the robot has observed so far (recent detections, cleared regions, time in the recording), replacing the fitted prior; a spatially varying multiplier; and a clutter model so a detection sets $r_j<1$. Evaluated first by calibration on held-out episodes, then by navigation success on fresh seeds.
+
+\textbf{Hardware (Ahmed Ahmed).} Implementation on the lab platform with a pan camera: the RGB-D pipeline from SocNavBench (detector, depth ranging, association) on the robot, visual odometry instead of ground-truth pose, and experiments with the gaze strategies of Sec.~II among real pedestrians.
+
+\textbf{Evaluation.} A reactive crowd (social-force pedestrians who avoid the robot); more SocNavBench seeds for the fixed-camera comparison; a realistic 87$^\circ$ camera.
+
+\textbf{Guidance (Pinhas Ben-Tzvi).} Algorithm development and experiment design.
+
+\bibliographystyle{IEEEtran}
+\bibliography{ref}
+
+\end{document}
