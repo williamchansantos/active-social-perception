@@ -290,3 +290,35 @@ Findings:
 3. So the limiting factor is the overall level of the intensity during an episode,
    not the spatial shape of the birth map. This points to the time-varying /
    context-dependent rate as the next thing to model.
+
+## A crowd multiplier that varies over direction or space
+
+`spatial_multiplier.py` adds a local factor on top of the lab's scene-wide crowd
+multiplier (`SpatialRateTracker`, a subclass of the lab's tracker): one factor per
+direction channel, or a factor per cell with evidence shared over a distance `ell`.
+`evaluate_multiplier.py` selects settings with the lab's calibration protocol
+(2nd-quarter episodes, with and without a controlled density shift) and scores the
+selected ones once on the seed-61 test episodes.
+
+    LOO_PREFIX=loorot python3 calibrate_ppp.py record        # once, about 4 min
+    python3 -m social_lstm.birth.evaluate_multiplier          # about 4 min
+
+Test result (240 episodes; ratio = expected / true, 1 is unbiased):
+
+| tracker | near robot, outside view | collision disk | summed NLL vs lab |
+|---|---|---|---|
+| lab | 0.66 | 0.61 | reference |
+| lab, weak prior (strength 1) | 0.73 | 0.67 | -0.028 [-0.049, -0.010] |
+| + factor per direction | 0.74 | 0.68 | -0.028 [-0.050, -0.009] |
+| + factor over space (ell 1 m) | 0.74 | 0.67 | -0.029 [-0.050, -0.010] |
+
+Findings:
+
+1. The lab's weak-prior result is reproduced (0.66 to 0.73; the report gives 0.65 to 0.72).
+2. A local factor adds nothing beyond the weak prior. On the calibration episodes the
+   selection picks the weakest local influence in both families, and on the test
+   episodes the three weak-prior variants are indistinguishable.
+3. The remaining error is not a scale error. Where the tracker predicts a collision-disk
+   probability above 5 % it is calibrated; 93 % of the missing events are where it
+   predicts less than 5 %, and there the observed frequency is 1.6 to 3.6 times the
+   prediction. A multiplier cannot fix that without over-predicting the high-risk places.
