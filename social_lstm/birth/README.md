@@ -361,3 +361,55 @@ Notes: our rerun of the lab setting gives 0.629 against 0.646 in results/final61
 the same outcome in 82 % of episodes, so runs are not bit-reproducible across machines
 and differences of 1 to 2 points are within that noise. The oracles use information a
 deployed robot does not have; they are bounds, not methods.
+
+## What happens when the tracker drops a track (the handover)
+
+The diagnostic above shows that dropped tracks are 28 % of the missed events 1 to 3
+steps ahead. `diagnose_handover.py` checks whether the way the lab tracker returns a
+dropped track to the undetected intensity (`PMBTracker._recycle`) loses information,
+and `nav_upper_bound.py --prior oracle-handover` bounds what a better handover could
+give. Nothing in the tracker is changed.
+
+    python3 -m social_lstm.birth.diagnose_handover                          # < 1 min
+    python3 -m social_lstm.birth.nav_upper_bound --prior oracle-handover    # ~6 min
+    python3 -m social_lstm.birth.nav_upper_bound --prior weak+oracle-handover
+    python3 -m social_lstm.birth.nav_upper_bound --analyze
+
+Drops on the 240 seed-61 test episodes (1232 in total):
+
+| reason for the drop | drops | pedestrian still in the scene | weight handed back |
+|---|---|---|---|
+| position std above 1.0 m | 1067 | 891 (84 %) | 0.86 on average |
+| existence below 0.05 | 165 | 33 (20 %) | 0.03 |
+
+For the 891 wrong drops of the first kind, the model keeps 0.90 expected pedestrians
+within 1.5 m of the true position at the drop and 0.70 ten frames later (0.18 and 0.13
+within 0.6 m; the true position is a median 1.15 m from the track's estimate). The
+weight handed back is therefore already realistic. Drops that hand back almost nothing
+for a pedestrian who is still there are rare (33 in 240 episodes).
+
+Oracle handover: a dropped track whose pedestrian is still in the scene is returned at
+the true position, in the true direction channel, with weight 1; nothing is returned
+for a pedestrian who really left.
+
+| | lab handover | oracle handover |
+|---|---|---|
+| collision-disk forecast, predicted / observed | 0.61 | 0.59 |
+| log loss per forecast | 0.1166 | 0.1081 (difference -0.0085, 95 % interval -0.022 to -0.001) |
+
+Navigation, same 1800 paired episodes as above:
+
+| version | success | collisions with undetected | collisions with tracked | comparison |
+|---|---|---|---|---|
+| lab | 0.629 | 341 | 298 | reference |
+| lab, weak multiplier prior | 0.650 | 336 | 261 | +2.1 points vs lab, p = 0.10 |
+| oracle handover | 0.646 | 320 | 295 | +1.7 points vs lab, p = 0.07 |
+| weak multiplier prior + oracle handover | 0.643 | 320 | 289 | 121 won : 134 lost vs weak prior, p = 0.45 |
+
+Conclusions: a perfect handover places the risk slightly better but does not change
+the under-prediction, gives at most a small and statistically unclear navigation gain
+on its own, and adds nothing on top of the weak multiplier prior. Why the collisions
+with tracked pedestrians rise again in the combination has not been investigated. The
+lab had already tested a uniform refill of cleared areas (`relax` in
+`calibrate_ppp.py`): the likelihood worsens monotonically, so it stays at 0. The
+reference for later work is the weak multiplier prior (0.650), not the lab setting.
